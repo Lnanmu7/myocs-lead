@@ -1,0 +1,2 @@
+Signer #1 certificate DN: CN=Lead, OU=MyOCS Fork, O=Lead, C=CN
+Signer #1 certificate SHA-256 digest: 35e2abc61be6f8133350261109bb634db2b5d8e4dc94eeee27fdc03dfdb9a07a
