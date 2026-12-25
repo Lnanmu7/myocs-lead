@@ -59,15 +59,24 @@
     } catch (e) {}
   }
   function remoteLog(kind, data) {
+    var item = {
+      at: Date.now(),
+      href: (location.href || '').slice(0, 240),
+      top: window.top === window,
+      kind: kind,
+      data: data,
+    };
+    // 导出日志（正式版）：始终把日志交给原生层，持续写到
+    // Download/DSH-Go/myocs-watch-log.txt；不走网络，可由用户随时取出。
+    try {
+      var bridge = window.MyJLBTCWatch;
+      if (bridge && typeof bridge.appendLog === 'function') {
+        bridge.appendLog(JSON.stringify(item));
+      }
+    } catch (e) {}
     if (!REMOTE_LOG_ENABLED) return;
     try {
-      logQueue.push({
-        at: Date.now(),
-        href: (location.href || '').slice(0, 240),
-        top: window.top === window,
-        kind: kind,
-        data: data,
-      });
+      logQueue.push(item);
       if (logQueue.length > 150) logQueue.splice(0, logQueue.length - 150);
       if (!logFlushTimer) logFlushTimer = setTimeout(flushRemoteLogs, 700);
     } catch (e) {}
@@ -176,6 +185,16 @@
             var pm = /[?&]playingTime=(\d+)/.exec(x.__u);
             var dm = /[?&]duration=(\d+)/.exec(x.__u);
             if (pm) post('video', { t: parseInt(pm[1], 10), d: dm ? parseInt(dm[1], 10) : 0, src: 'log' });
+            x.addEventListener('load', function () {
+              try {
+                window.__myjlbtcLogResp = {
+                  t: pm ? parseInt(pm[1], 10) : 0,
+                  d: dm ? parseInt(dm[1], 10) : 0,
+                  status: x.status,
+                  at: Date.now(),
+                };
+              } catch (e) {}
+            });
           }
           x.addEventListener('load', function () {
             if (/work\/validate/i.test(x.__u || '')) {
@@ -432,6 +451,28 @@
     lastClickedId = id;
     try { sessionStorage.setItem('__myjlbtcLastChapter', id); } catch (e) {}
   }
+  // 本次会话已经看完的章节：目录 DOM 更新会滞后（5.5 完了目录还标未完成），
+  // 不记住的话 __MYJLBTC_NEXT__ 会把刚看完的章节又点回来，来回跳。
+  var DONE_KEY = '__myjlbtcDoneChapters';
+  function loadDoneChapters() {
+    try {
+      var a = JSON.parse(sessionStorage.getItem(DONE_KEY) || '[]');
+      return Array.isArray(a) ? a : [];
+    } catch (e) { return []; }
+  }
+  function markChapterDone(key) {
+    if (!key) return;
+    try {
+      var a = loadDoneChapters();
+      if (a.indexOf(key) < 0) {
+        a.push(key);
+        sessionStorage.setItem(DONE_KEY, JSON.stringify(a.slice(-300)));
+      }
+    } catch (e) {}
+  }
+  function isChapterDone(key) {
+    return !!key && loadDoneChapters().indexOf(key) >= 0;
+  }
 
   function chapterTitle(el) {
     try {
@@ -523,16 +564,23 @@
     //（真机踩过一晚好几次）。两次换章之间至少隔 6 秒，欠的先记账、交给目录那一拍补
     if (Date.now() - lastNextAt < 6000) { pendingNext = true; return; }
     lastNextAt = Date.now();
+    // 这次 NEXT 是刚看完 lastClickedId 那一节后触发的：先记为已完成
+    if (lastClickedId) markChapterDone(lastClickedId);
     var list = unfinishedChapters();
     if (!list.length) { post('all-done', {}); return; }
     var pick = null;
     for (var i = 0; i < list.length; i++) {
-      if (list[i].id && list[i].id === lastClickedId) continue;
-      if (!list[i].id && list[i].name === lastClickedId) continue;
+      var key = list[i].id || list[i].name;
+      if (key === lastClickedId) continue;
+      if (isChapterDone(key)) continue;
       pick = list[i];
       break;
     }
-    if (!pick) pick = list[0];
+    if (!pick) {
+      // 目录里剩下的“未完成”都是本次会话已看完的（DOM 更新滞后），别再来回点
+      post('all-done', { staleCatalog: true });
+      return;
+    }
     rememberChapter(pick.id || pick.name);
     post('chapter-click', { name: pick.name, left: pick.count });
     try { pick.el.click(); } catch (e) { post('error', { where: 'next', msg: String(e) }); }
@@ -931,16 +979,27 @@
         var durExact = Number(v.duration) || 0;
         var dur = Math.floor(durExact);
         // 不能提前哪怕 1 秒宣告播完：最后一次播放心跳没发出去，超星会判本节未完成，
-        // 下一轮目录又把这一节点回来（回跳循环）。等真正到结尾（或 ended）再报。
+        // 下一轮目录又把这一节点回来（回跳循环）。
+        // 到结尾后还要等平台的 /multimedia/log 末次上报完成（带 playingTime=duration）
+        // 再通知 App 切节；否则长视频会停在上一次 30 秒心跳处，回来只剩最后三十几秒。
         var atEnd = !!v.ended || (durExact > 0 && (v.currentTime || 0) >= durExact - 0.08);
         if (atEnd) {
           if (!endedReported[i]) {
-            endedReported[i] = true;
-            post('video-ended', {
-              src: (v.currentSrc || '').slice(-40),
-              t: Math.min(dur, Math.ceil(v.currentTime || 0)),
-              d: dur,
-            });
+            if (!v.__endAt) v.__endAt = Date.now();
+            var waited = Date.now() - v.__endAt;
+            var lg = window.__myjlbtcLogResp || null;
+            var logOk = !!(lg && lg.at >= v.__endAt - 1500 && lg.status >= 200 && lg.status < 300 &&
+              (lg.d <= 0 || lg.t >= dur - 1));
+            var ready = logOk ? waited >= 500 : waited >= (v.ended ? 1800 : 3500);
+            if (ready) {
+              endedReported[i] = true;
+              post('video-ended', {
+                src: (v.currentSrc || '').slice(-40),
+                t: Math.min(dur, Math.ceil(v.currentTime || 0)),
+                d: dur,
+                logT: lg ? lg.t : -1,
+              });
+            }
           }
           continue;
         }
