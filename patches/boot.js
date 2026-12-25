@@ -928,14 +928,17 @@
         v.playbackRate = 1.0;        // 默认一倍速
         // "播完"有两种形态：v.ended 为 true，或停在最后一帧（超星播放器常见，
         // ended 不置 true，模块也不发 ended —— 真机踩过：看完了不切下一节）。
-        var dur = Math.floor(v.duration || 0);
-        var atEnd = v.ended || (dur > 0 && (v.currentTime || 0) >= dur - 1);
+        var durExact = Number(v.duration) || 0;
+        var dur = Math.floor(durExact);
+        // 不能提前哪怕 1 秒宣告播完：最后一次播放心跳没发出去，超星会判本节未完成，
+        // 下一轮目录又把这一节点回来（回跳循环）。等真正到结尾（或 ended）再报。
+        var atEnd = !!v.ended || (durExact > 0 && (v.currentTime || 0) >= durExact - 0.08);
         if (atEnd) {
           if (!endedReported[i]) {
             endedReported[i] = true;
             post('video-ended', {
               src: (v.currentSrc || '').slice(-40),
-              t: Math.floor(v.currentTime || 0),
+              t: Math.min(dur, Math.ceil(v.currentTime || 0)),
               d: dur,
             });
           }

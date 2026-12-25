@@ -1,5 +1,14 @@
 # Changelog — MyOCS! Lead（维护版）
 
+## lead.13 — 修复视频提前判“播完”导致的回跳循环
+- 视频“播完”判定不再用 `floor(duration) - 1` 提前 1 秒多：改为 `v.ended` 或
+  `currentTime >= duration - 0.08`。提前上报会让超星拿不到最后一次播放心跳，
+  判本节未完成，目录又把这一节点回来（来回跳）。
+- `video-ended` 的 `t` 改为 `min(floor(duration), ceil(currentTime))`。
+- 真机日志验证：33.24s 的视频播到 33.2s 才判定结束，本节任务点正常标记完成并进入下一节。
+- 公开版继续默认关闭本机诊断日志（`REMOTE_LOG_ENABLED = false`）。
+- 注：lead.12 的线上发布已撤回，本版基于 lead.11 重新修复。
+
 ## lead.11 — 应用内声明与仓库地址
 - 免责声明/关于页文案改为维护版说明；「开发者 Anlanas」→「维护者 Lnanmu7」。
 - GitHub 仓库、更新检查 API（releases/tags）改为 `Lnanmu7/myocs-lead`。
